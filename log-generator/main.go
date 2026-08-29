@@ -11,9 +11,12 @@ import (
 	"os"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/generative-ai-go/genai" //burayı yapay zekaya yaptrıdım dönüp bakıcam
 	"google.golang.org/api/option"
 )
+
+var calisiyorMu = true
 
 type LogVerisi struct {
 	Mesaj  string    `json:"message"`
@@ -23,10 +26,10 @@ type LogVerisi struct {
 }
 
 // fallbackLogUret: Gemini api çalışmadığında hazır şablonlardan rastgele log üretir
-// Bu sayede kota bittiğinde bile dashboard boş kalmaz
+// Bu sayede gemini apisinin kotası bittiğinde bile dashboard boş kalmaz
 func fallbackLogUret() []LogVerisi {
 	type sablon struct {
-		mesaj  string
+		mesaj  string //struct ın özelliğinin küçük harfle başlaması özelliğin sadece paket içinden erişilibilmesini sağlar.Mesela sablon türünden bir diziyi json formata çevirmek için json.marshal() fonksiyonunu kullanamam çünkü marshal encoding/json paketine ait.
 		seviye string
 		servis string
 	}
@@ -94,16 +97,43 @@ func fallbackLogUret() []LogVerisi {
 
 func main() {
 
+	r := gin.Default()
+	r.use(func(*gin.Context){//r.use kullanımı: go'ya gelen tüm istekler bu fonksiyona girsin.
+	c.Writer.Header().Set("Access-Control-Allow-Origin","*")
+	c.Writer.Header().Set("Access-Control-Allow-Method","POST,OPTİONS")
+	if r.Request.Method == "OPTİONS"{
+		c.AbortWithStatus(httğ.StatusNoContent)
+		return
+	}
+	c.Next()
+
+
+	}
+	)
+
+	r.POST("/toggle",func(c *gin.Context){
+		calisiyorMu = !calisiyorMu
+		durum:="Durduruldu"
+		if calisiyorMu{
+			durum = "Çalışıyor"
+		}
+	})
+
+
+
+
+
+
 	apiKey := os.Getenv("GEMINI_API_KEY")
 	if apiKey == "" {
 		log.Fatal("Gemini api keyi yazmamışsın")
 	}
 
 	ctx := context.Background() // kendiem not: context :Go dilinde context, mikroservisler arası veya API'lerle yapılan uzak ağ isteklerinde (Network Requests) isteklerin ömrünü, zaman aşımlarını (timeout) ve iptal sinyallerini yönetmek için kullanılan standart bir araçtır.
-	//benim kodda bulunmasının sebebi gemini nin standart olarak istemesi.
+	//benim kodumda bulunmasının sebebi gemini nin standart olarak istemesi.
 	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
 	if err != nil {
-		log.Fatal("Gemini istemcisi başlamadı %v", err)
+		log.Fatalf("Gemini istemcisi başlamadı %v", err)
 
 	}
 	defer client.Close()                                     //açılan bağlantıları kapatmayı alışkanlık haline getir.
@@ -112,7 +142,7 @@ func main() {
 	model.ResponseMIMEType = "application/json"
 	model.ResponseSchema = &genai.Schema{
 		Type:        genai.TypeArray,
-		Description: "Üretilen 25 adet sıralı ve mantıklı sistem logu", //tarif
+		Description: "Üretilen 100 adet sıralı ve mantıklı sistem logu", //tarif
 		Items: &genai.Schema{
 			Type: genai.TypeObject,
 			Properties: map[string]*genai.Schema{
@@ -156,7 +186,7 @@ Bana bu 100 adet ardışık ve heyecanlı olay örgüsüne sahip log listesini �
 					fmt.Println("\n  3 ardışık Gemini hatası! Fallback log üreticisine geçiliyor...")
 					logHavuzu = fallbackLogUret()
 					ardisikHataSayisi = 0                 // sayacı sıfırla, bir sonraki turda tekrar Gemini denenecek
-					retryBeklemeSuresi = 45 * time.Second // bekleme süresini sıfırla
+					retryBeklemeSuresi = 10 * time.Second // bekleme süresini sıfırla
 				} else {
 					fmt.Printf("%.0f saniye sonra tekrar denenecek... (deneme: %d/3)\n", retryBeklemeSuresi.Seconds(), ardisikHataSayisi)
 					time.Sleep(retryBeklemeSuresi)

@@ -22,7 +22,7 @@ async function fetchLogs() {      //Kendime not : async olmayan bir fonksiyonda 
         const loglar = await response.json();
 
         if (Array.isArray(loglar) && loglar.length > 0) {
-            tumLoglar = loglar.slice(-MAX_LOG_SAYISI);
+            tumLoglar = loglar.slice(0,MAX_LOG_SAYISI);
         }
         ekranaBas();
     } catch (error) {

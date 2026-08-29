@@ -1,36 +1,41 @@
 package main
 
 import (
-	"database/sql"
 	"fmt"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	_ "github.com/go-sql-driver/mysql"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
 )
 
-var db *sql.DB
+var db *gorm.DB
 
 type logVerisi struct {
-	ID     int       `json:"id"`
-	Mesaj  string    `json:"message" binding:"required"`
-	Seviye string    `json:"level" binding:"required"`
-	Zaman  time.Time `json:"timestamp"`
-	Servis string    `json:"service" binding:"required"`
+	ID     int       `json:"id,omitempty" gorm:"primaryKey;autoIncrement"`
+	Mesaj  string    `json:"message" gorm:"column:message"`
+	Seviye string    `json:"level" gorm:"column:log_level"`
+	Zaman  time.Time `json:"timestamp,omitempty" gorm:"column:created_at;autoCreateTime"`
+	Servis string    `json:"service" gorm:"column:service_name"`
+}
+
+func (logVerisi) TableName() string {
+	return "application_logs"
 }
 
 func main() {
 	var err error
 
-	dsn := "log_user:log_password@tcp(mysql-db:3306)/log_db?parseTime=true"
-
+	dsn := "log_user:log_password@tcp(mysql-db:3306)/log_db?parseTime=true&loc=Local"
 	for i := 0; i < 30; i++ {
-		db, err = sql.Open("mysql", dsn)
+		db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
 		if err == nil {
-			err = db.Ping() //db ye ping atıyoruz bağlantı kurulmuş mu check ettik
+			sqlDB, _ := db.DB()
+			err = sqlDB.Ping()
 		}
+
 		if err == nil {
 			break
 		}
@@ -40,23 +45,15 @@ func main() {
 	if err != nil {
 		log.Fatalf("MySQL'e bağlanılamadı: %v", err)
 	}
-	defer db.Close()
+	sqlDB, _ := db.DB()
+	defer sqlDB.Close()
 
 	fmt.Println("mysql bağlantısı başarılı.")
-
-	// Tablo yoksa oluştur
-	tabloOlustur := `CREATE TABLE IF NOT EXISTS application_logs (
-		id INT AUTO_INCREMENT PRIMARY KEY,
-		service_name VARCHAR(255) NOT NULL,
-		log_level VARCHAR(50) NOT NULL,
-		message TEXT NOT NULL,
-		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-	)`
-	if _, err := db.Exec(tabloOlustur); err != nil {
-		log.Fatalf("Tablo oluşturulurken hata: %v", err)
+	if err := db.AutoMigrate(&logVerisi{}); err != nil {
+		log.Fatal("Tablo oluştururken hata: %v", err)
 	}
 	fmt.Println("application_logs tablosu hazır.")
-
+	//Kendime not:
 	// Gin motorunu başlatıyoruz.
 	// gin.Default(): Logger + Recovery ile gelir (her isteği terminale basar).
 	// gin.New(): sadece istediğimiz middleware'leri ekleriz — GET /get-logs loglarını gizleyebiliriz.
@@ -79,7 +76,7 @@ func main() {
 			c.AbortWithStatus(http.StatusNoContent) //tarayıcılar bazen kontrol amaçlı options isteği atıyormuş.Burda o isteğe karşı evet gelebilirsin onaylıyorum diyoruz ve options isteğini kapatıyoruz.Abort ile
 			return
 		}
-		c.Next() //bu next ne yapıyor anlamadım bir daha bak
+		c.Next()
 		//istek geldi mi ilk başta üsteki func e gidiyor bu nedenle alttaki collect ve get-logs a bakamıyor.Next() ise bu isteği alıp bir daha yolluyor ama alt tarafataki kodlar için
 	})
 
@@ -90,7 +87,7 @@ func main() {
 
 	// Sunucuyu 8080 portundan ayağa kaldırıyoruz
 	if err := r.Run(":8080"); err != nil { //portu dinliyor httpdeki listenserve gibi
-		log.Fatalf("Bilgisayarın portunda problem çıktı: %v", err)
+		log.Fatalf("Sunucunun portunda problem çıktı: %v", err)
 	}
 }
 
@@ -98,19 +95,18 @@ func logHandler(c *gin.Context) {
 	var yeniLogVerisi logVerisi
 
 	//Kendime not:   c.ShouldBindJSON hem Body'yi okur (stream), hem çözümler (Decode), hem de struct'a bağlar.
-	if err := c.ShouldBindJSON(&yeniLogVerisi); err != nil {
+	err := c.ShouldBindJSON(&yeniLogVerisi)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Generatorden gelen json formatı veya zorunlu alanlar hatalı"})
 		return
 	}
-
-	sorgu := "INSERT INTO application_logs (service_name,log_level,message) VALUES (?,?,?)"
-	_, err := db.Exec(sorgu, yeniLogVerisi.Servis, yeniLogVerisi.Seviye, yeniLogVerisi.Mesaj)
-
-	if err != nil {
-		fmt.Print("Veritabanına logu yazarken hata oluştu")
+	sonuc := db.Create(&yeniLogVerisi)
+	if sonuc.Error != nil {
+		fmt.Println("Veritabanına logu yazarken hata oluştu:", sonuc.Error)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "log veritabanına yazılırken hata oluştu"})
 		return
 	}
+
 	fmt.Printf("[KAYDEDİLDİ] Servis: %s | Seviye: %s | Mesaj: %s\n", yeniLogVerisi.Servis, yeniLogVerisi.Seviye, yeniLogVerisi.Mesaj)
 
 	c.JSON(http.StatusCreated, gin.H{"message": "Log başarılı bir şekilde alındı"})
@@ -118,26 +114,14 @@ func logHandler(c *gin.Context) {
 
 func getLogsHandler(c *gin.Context) {
 
-	sorgu := "SELECT id ,service_name,log_level,message,created_at FROM application_logs ORDER BY created_at DESC" // ORBER BY:en güncel olandan eski olana doğru sıralı getir   DESC : azalan sırada
-	satir, err := db.Query(sorgu)
-	if err != nil {
+	var loglar []logVerisi
+
+	result := db.Order("created_at desc").Find(&loglar)
+	if result.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Veritabanında log okunurken hata ile karşılaştık"})
 		return
 	}
-	defer satir.Close()
 
-	var loglar []logVerisi
-
-	for satir.Next() { //NEXT.() imleci bir sağa kaydır diyormuş okuncak bir şey kalamdığında false döndürüp döngüden çıkıyormuş.
-		var temp logVerisi
-		if err := satir.Scan(&temp.ID, &temp.Servis, &temp.Seviye, &temp.Mesaj, &temp.Zaman); err != nil { //rows'dakileri tempin içine yazıyoruz
-			fmt.Printf("Satır okunurken hata oluştu:%v", err)
-			continue
-		}
-
-		loglar = append(loglar, temp)
-
-	}
 	c.JSON(http.StatusOK, loglar)
 
 	//kendime not:
